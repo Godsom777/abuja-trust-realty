@@ -1,15 +1,16 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import PropertyCard from "@/components/PropertyCard/PropertyCard";
-import { 
-  SUPPORTED_STATES, 
-  ALL_LOCALITIES, 
-  getStateForLocality, 
-  getLocalitiesForState 
+import {
+  SUPPORTED_STATES,
+  ALL_LOCALITIES,
+  getLocalitiesForState
 } from "@/lib/locations";
 import RequestPropertyCTA from "@/components/property/RequestPropertyCTA/RequestPropertyCTA";
 import styles from "./page.module.css";
+
+const PAGE_SIZE = 12;
 
 const TRANSACTION_TYPES = [
   { value: "all", label: "All Types" },
@@ -26,8 +27,18 @@ const PROPERTY_TYPES = [
   { value: "land", label: "Land" },
 ];
 
-export default function AbujaBrowseClient({ initialListings = [], initialDistricts = [] }) {
-  const [allListings] = useState(initialListings);
+export default function AbujaBrowseClient({
+  initialListings = [],
+  initialTotalCount,
+  initialHasMore = false,
+}) {
+  const [listings, setListings] = useState(initialListings);
+  const [totalCount, setTotalCount] = useState(
+    typeof initialTotalCount === "number" ? initialTotalCount : initialListings.length
+  );
+  const [hasMore, setHasMore] = useState(initialHasMore);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
 
   const [selectedState, setSelectedState] = useState("all");
   const [district, setDistrict] = useState("All Localities");
@@ -36,12 +47,23 @@ export default function AbujaBrowseClient({ initialListings = [], initialDistric
   const [sortBy, setSortBy] = useState("newest");
   const [filtersOpen, setFiltersOpen] = useState(false);
 
+  const initialSnapshotRef = useRef({
+    items: initialListings,
+    totalCount: typeof initialTotalCount === "number" ? initialTotalCount : initialListings.length,
+    hasMore: initialHasMore,
+  });
+  const abortControllerRef = useRef(null);
+  const sentinelRef = useRef(null);
+  const isFirstRunRef = useRef(true);
+
   const activeFilterCount = [
     selectedState !== "all",
     district !== "All Localities" && district !== "All Districts",
     transactionType !== "all",
     propertyType !== "all",
   ].filter(Boolean).length;
+
+  const isDefaultView = activeFilterCount === 0 && sortBy === "newest";
 
   const availableLocalities = useMemo(() => {
     if (selectedState === 'all') {
@@ -50,32 +72,115 @@ export default function AbujaBrowseClient({ initialListings = [], initialDistric
     return ["All Localities", ...getLocalitiesForState(selectedState)];
   }, [selectedState]);
 
-  const filtered = useMemo(() => {
-    let results = [...allListings];
-    if (selectedState !== "all") {
-      results = results.filter((l) => {
-        const itemState = l.location_state || getStateForLocality(l.district || l.location_area);
-        return itemState.toLowerCase() === selectedState.toLowerCase();
+  const buildQueryParams = useCallback(
+    (offset) => {
+      const params = new URLSearchParams();
+      params.set("offset", String(offset));
+      params.set("limit", String(PAGE_SIZE));
+      if (selectedState !== "all") params.set("state", selectedState);
+      if (district !== "All Localities" && district !== "All Districts") {
+        params.set("district", district);
+      }
+      if (transactionType !== "all") params.set("transactionType", transactionType);
+      if (propertyType !== "all") params.set("propertyType", propertyType);
+      if (sortBy !== "newest") params.set("sortBy", sortBy);
+      return params.toString();
+    },
+    [selectedState, district, transactionType, propertyType, sortBy]
+  );
+
+  // Fetch filtered page 0 from cached /api/properties endpoint when filters change
+  useEffect(() => {
+    if (isFirstRunRef.current) {
+      isFirstRunRef.current = false;
+      if (isDefaultView) return;
+    }
+
+    if (isDefaultView) {
+      setListings(initialSnapshotRef.current.items);
+      setTotalCount(initialSnapshotRef.current.totalCount);
+      setHasMore(initialSnapshotRef.current.hasMore);
+      setIsLoading(false);
+      return;
+    }
+
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setIsLoading(true);
+    fetch(`/api/properties?${buildQueryParams(0)}`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("Fetch failed"))))
+      .then((data) => {
+        setListings(data.items || []);
+        setTotalCount(typeof data.totalCount === "number" ? data.totalCount : (data.items || []).length);
+        setHasMore(Boolean(data.hasMore));
+      })
+      .catch((err) => {
+        if (err.name !== "AbortError") {
+          console.error("Error filtering /abuja listings:", err);
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoading(false);
+        }
       });
+
+    return () => controller.abort();
+  }, [isDefaultView, buildQueryParams]);
+
+  const loadMore = useCallback(async () => {
+    if (isLoadingMore || isLoading || !hasMore) return;
+    setIsLoadingMore(true);
+    try {
+      const res = await fetch(`/api/properties?${buildQueryParams(listings.length)}`);
+      if (!res.ok) throw new Error("Failed to load more");
+      const data = await res.json();
+      const nextItems = data.items || [];
+      setListings((prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        const unique = nextItems.filter((item) => !seen.has(item.id));
+        return [...prev, ...unique];
+      });
+      if (typeof data.totalCount === "number") {
+        setTotalCount(data.totalCount);
+      }
+      setHasMore(Boolean(data.hasMore));
+    } catch (err) {
+      console.error("Failed to load more /abuja listings:", err);
+    } finally {
+      setIsLoadingMore(false);
     }
-    if (district !== "All Localities" && district !== "All Districts") {
-      results = results.filter((l) => (l.district || l.location_area) === district);
-    }
-    if (transactionType !== "all") results = results.filter((l) => l.transactionType === transactionType);
-    if (propertyType !== "all") results = results.filter((l) => l.propertyType === propertyType);
-    if (sortBy === "price-low") results.sort((a, b) => (a.priceNgn || 0) - (b.priceNgn || 0));
-    else if (sortBy === "price-high") results.sort((a, b) => (b.priceNgn || 0) - (a.priceNgn || 0));
-    return results;
-  }, [allListings, selectedState, district, transactionType, propertyType, sortBy]);
+  }, [isLoadingMore, isLoading, hasMore, buildQueryParams, listings.length]);
+
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !hasMore || isLoading) return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          loadMore();
+        }
+      },
+      { rootMargin: "300px" }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, isLoading, loadMore]);
 
   const resetFilters = () => {
     setSelectedState("all");
     setDistrict("All Localities");
     setTransactionType("all");
     setPropertyType("all");
+    setSortBy("newest");
   };
 
-  const FilterControls = () => (
+  const filterControlsMarkup = (
     <div className={styles.filters}>
       <div className={styles.filterGroup}>
         <label className={styles.filterLabel}>State</label>
@@ -202,7 +307,7 @@ export default function AbujaBrowseClient({ initialListings = [], initialDistric
       {/* Desktop Filters */}
       <section className={styles.filtersSection}>
         <div className="container">
-          <FilterControls />
+          {filterControlsMarkup}
         </div>
       </section>
 
@@ -210,10 +315,15 @@ export default function AbujaBrowseClient({ initialListings = [], initialDistric
       <section className={styles.resultsSection}>
         <div className="container">
           <div className={styles.resultsMeta}>
-            <span>{filtered.length} properties found</span>
+            <span>{totalCount} properties found</span>
           </div>
 
-          {filtered.length === 0 ? (
+          {isLoading ? (
+            <div className={styles.empty}>
+              <i className="fa-solid fa-spinner fa-spin" style={{ fontSize: "24px", marginBottom: "12px" }}></i>
+              <p>Loading properties...</p>
+            </div>
+          ) : listings.length === 0 ? (
             <div className={styles.empty}>
               <div className={styles.emptyIconWrap}>
                 <i className="fa-solid fa-house-circle-xmark"></i>
@@ -224,11 +334,33 @@ export default function AbujaBrowseClient({ initialListings = [], initialDistric
               </button>
             </div>
           ) : (
-            <div className={styles.grid}>
-              {filtered.map((listing) => (
-                <PropertyCard key={listing.id} {...listing} />
-              ))}
-            </div>
+            <>
+              <div className={styles.grid}>
+                {listings.map((listing) => (
+                  <PropertyCard key={listing.id} {...listing} />
+                ))}
+              </div>
+
+              {hasMore && (
+                <div ref={sentinelRef} className={styles.loadMoreWrap}>
+                  <button
+                    type="button"
+                    onClick={loadMore}
+                    disabled={isLoadingMore}
+                    className={styles.loadMoreBtn}
+                  >
+                    {isLoadingMore ? (
+                      <>
+                        <i className="fa-solid fa-spinner fa-spin"></i>
+                        Loading more properties...
+                      </>
+                    ) : (
+                      <>Load More Properties ({Math.max(0, totalCount - listings.length)} remaining)</>
+                    )}
+                  </button>
+                </div>
+              )}
+            </>
           )}
           {/* At the end of search results: Request A Property */}
           <RequestPropertyCTA
@@ -241,7 +373,7 @@ export default function AbujaBrowseClient({ initialListings = [], initialDistric
           />
         </div>
       </section>
-      
+
       {/* Spacer for bottom nav */}
       <div style={{ height: '80px' }}></div>
     </div>

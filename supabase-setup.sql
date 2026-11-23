@@ -125,3 +125,29 @@ SET
   )
 WHERE p.gallery_urls IS NULL OR cardinality(p.gallery_urls) = 0;
 
+-- ==========================================
+-- 8. Performance & Quota-Saving Indexes
+-- Reduces DB CPU/IO by avoiding full table scans on filtered & paginated queries
+-- ==========================================
+CREATE INDEX IF NOT EXISTS idx_properties_status_created_at
+  ON properties (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_properties_slug
+  ON properties (slug);
+
+CREATE INDEX IF NOT EXISTS idx_properties_district
+  ON properties (district);
+
+CREATE INDEX IF NOT EXISTS idx_properties_transaction_type
+  ON properties (transaction_type);
+
+CREATE INDEX IF NOT EXISTS idx_properties_property_type
+  ON properties (property_type);
+
+CREATE INDEX IF NOT EXISTS idx_properties_price_ngn
+  ON properties (price_ngn);
+
+CREATE INDEX IF NOT EXISTS idx_property_media_property_id_order
+  ON property_media (property_id, display_order ASC);
+
+

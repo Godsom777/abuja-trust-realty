@@ -234,6 +234,38 @@
   gap: var(--space-6);
 }
 
+/* ── Load More / Infinite Scroll ── */
+.loadMoreWrap {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-8) 0 var(--space-2);
+}
+
+.loadMoreBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-6);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--duration-fast);
+}
+
+.loadMoreBtn:hover:not(:disabled) {
+  border-color: var(--color-emerald);
+  color: var(--color-emerald);
+}
+
+.loadMoreBtn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 /* ── Empty State ── */
 .empty {
   text-align: center;

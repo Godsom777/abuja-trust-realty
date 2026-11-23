@@ -1,26 +1,25 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import styles from "./page.module.css";
-import { supabase } from "@/lib/supabase";
 import PhotoGallery from "@/components/property/PhotoGallery/PhotoGallery";
 import { getWhatsAppNumber } from "@/lib/whatsapp";
+import { getCachedPropertyByAbujaSlug } from "@/lib/properties";
+
+// ISR: cache for 1 hour; invalidated on admin edits
+export const revalidate = 3600;
 
 export async function generateMetadata({ params }) {
   const resolvedParams = await params;
   const fullSlug = "/abuja/" + resolvedParams.slug.join("/");
   const cleanSlug = resolvedParams.slug[resolvedParams.slug.length - 1];
-  
-  const { data: listing } = await supabase
-    .from('properties')
-    .select('*')
-    .or(`slug.eq.${cleanSlug},slug.eq.${fullSlug}`)
-    .single();
+
+  const { property: listing } = await getCachedPropertyByAbujaSlug(cleanSlug, fullSlug);
 
   if (!listing) return { title: "Property Not Found" };
 
   return {
     title: `${listing.title} in ${listing.district} — emanon`,
-    description: listing.description || `Verified ${listing.property_type || listing.propertyType} for ${listing.transaction_type || listing.transactionType} in ${listing.district}, Abuja.`,
+    description: listing.description || `Verified ${listing.propertyType} for ${listing.transactionType} in ${listing.district}, Abuja.`,
   };
 }
 
@@ -43,50 +42,13 @@ export default async function PropertyDetailPage({ params }) {
   const fullSlug = "/abuja/" + resolvedParams.slug.join("/");
   const cleanSlug = resolvedParams.slug[resolvedParams.slug.length - 1];
 
-  const { data: rawListing } = await supabase
-    .from('properties')
-    .select('*')
-    .or(`slug.eq.${cleanSlug},slug.eq.${fullSlug}`)
-    .single();
+  const { property: listing, media: mediaRows } = await getCachedPropertyByAbujaSlug(cleanSlug, fullSlug);
 
-  if (!rawListing) {
+  if (!listing) {
     notFound();
   }
 
-  // Normalize snake_case to camelCase just in case
-  const listing = {
-    ...rawListing,
-    priceNgn: rawListing.price_ngn || rawListing.priceNgn,
-    transactionType: rawListing.transaction_type || rawListing.transactionType || "sale",
-    propertyType: rawListing.property_type || rawListing.propertyType || "residential",
-    sizeSqm: rawListing.size_sqm || rawListing.sizeSqm,
-    structureType: rawListing.structure_type || rawListing.structureType || null,
-    titleDocument: rawListing.title_document || rawListing.titleDocument || null,
-  };
-
-  // Fetch associated media for slideshow (photos & videos)
-  let media = [];
-  if (rawListing.gallery_urls && Array.isArray(rawListing.gallery_urls) && rawListing.gallery_urls.length > 0) {
-    media = [...rawListing.gallery_urls];
-    if (rawListing.video_url && !media.includes(rawListing.video_url)) {
-      media.push(rawListing.video_url);
-    }
-  } else {
-    // Fallback for legacy rows still in property_media table
-    try {
-      const { data: mediaData, error: mediaError } = await supabase
-        .from('property_media')
-        .select('*')
-        .eq('property_id', listing.id)
-        .order('display_order', { ascending: true });
-
-      if (mediaData && !mediaError) {
-        media = mediaData.map(m => m.url);
-      }
-    } catch (err) {
-      console.warn("Could not load property media fallback, falling back to cover image.", err);
-    }
-  }
+  const media = (mediaRows || []).map((m) => m.url).filter(Boolean);
 
   // Fallback to cover photo if no gallery media exists
   const mediaUrls = media.length > 0 ? media : [listing.photo].filter(Boolean);
@@ -96,7 +58,7 @@ export default async function PropertyDetailPage({ params }) {
   const waMessage = encodeURIComponent(
     `Hello emanon,\nI am interested in this property:\n*${listing.title}*\nRef: ${dealRef}\nLink: https://emanon.com/property/${listing.slug}`
   );
-  
+
   const phone = getWhatsAppNumber();
   const waLink = `https://wa.me/${phone}?text=${waMessage}`;
   const callLink = `tel:+2348032590591`;
@@ -129,7 +91,7 @@ export default async function PropertyDetailPage({ params }) {
               {listing.district}, Abuja
             </div>
             <h1 className={styles.title}>{listing.title}</h1>
-            
+
             <div className={styles.metaRow}>
               {listing.verified !== false && (
                 <div className={styles.verifiedStamp}>
@@ -204,7 +166,7 @@ export default async function PropertyDetailPage({ params }) {
             <div className={styles.trustContent}>
               <h3>Trust-First Transaction</h3>
               <p>
-                The owner's identity and title documents have been verified. 
+                The owner&apos;s identity and title documents have been verified.
                 When you express interest, we create a secure WhatsApp group with you, the owner, and our admin team to facilitate a safe transaction. <strong>We charge 5% from the buyer and 5% from the property owner upon successful deal closure.</strong>
               </p>
             </div>
@@ -238,7 +200,7 @@ export default async function PropertyDetailPage({ params }) {
           </div>
         </div>
       </div>
-      
+
       {/* ── Mobile Sticky Bottom CTA ── */}
       <div className={styles.mobileCta}>
         <div className={styles.mobilePrice}>
@@ -254,7 +216,7 @@ export default async function PropertyDetailPage({ params }) {
           </a>
         </div>
       </div>
-      
+
       {/* Spacer for bottom nav */}
       <div style={{ height: '70px' }}></div>
     </div>

@@ -260,6 +260,76 @@
   display: block;
 }
 
+.thumbVideoFallback {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(135deg, #261f1b 0%, #14100d 100%);
+}
+
+.videoFacade {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border: none;
+  padding: 0;
+  background: #14100d;
+  cursor: pointer;
+  display: block;
+}
+
+.videoFacadePlaceholder {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at center, #2d241e 0%, #120e0b 100%);
+}
+
+.videoFacadeOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(12, 8, 5, 0.42);
+  transition: background 0.2s ease;
+}
+
+.videoFacade:hover .videoFacadeOverlay {
+  background: rgba(12, 8, 5, 0.28);
+}
+
+.videoFacadePlayBtn {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background: rgba(179, 106, 53, 0.92);
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  padding-left: 3px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  transition: transform 0.2s ease;
+}
+
+.videoFacade:hover .videoFacadePlayBtn {
+  transform: scale(1.08);
+}
+
+.videoFacadeLabel {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(20, 16, 14, 0.72);
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+
 .playOverlay {
   position: absolute;
   top: 0;

@@ -2,44 +2,120 @@ import { compressImage } from './imageCompression';
 import { supabase } from './supabase';
 
 /**
- * Optimizes a Cloudinary delivery URL with on-the-fly transformations (f_auto, q_auto).
- * Automatically delivers modern formats (WebP/AVIF for images, optimized codecs for video).
+ * Checks if a URL is hosted on Cloudinary.
+ */
+export function isCloudinaryUrl(url) {
+  return Boolean(url && typeof url === 'string' && url.includes('cloudinary.com'));
+}
+
+/**
+ * Checks if a URL is hosted on Supabase Storage.
+ */
+export function isSupabaseStorageUrl(url) {
+  return Boolean(url && typeof url === 'string' && url.includes('.supabase.co/storage/'));
+}
+
+/**
+ * Determines whether a URL should be routed through Next.js Image Optimization (`/_next/image`).
+ * - Supabase Storage, Unsplash, Pexels, and relative local paths ARE optimized & cached for 31 days.
+ * - Cloudinary URLs use Cloudinary's own on-the-fly CDN transforms (`unoptimized` in next/image).
+ * - Unknown external hosts fall back to `unoptimized` so next/image never throws a domain error.
+ */
+export function shouldOptimizeWithNextImage(url) {
+  if (!url || typeof url !== 'string') return false;
+  if (url.startsWith('/')) return true;
+  if (isCloudinaryUrl(url)) return false;
+  try {
+    const { hostname } = new URL(url);
+    return (
+      hostname.endsWith('.supabase.co') ||
+      hostname === 'images.unsplash.com' ||
+      hostname === 'images.pexels.com'
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Optimizes a Cloudinary delivery URL with on-the-fly transformations (f_auto, q_auto)
+ * and optional responsive sizing to minimize bandwidth and storage egress.
  *
  * @param {string} url - Original Cloudinary URL
  * @param {Object} [options]
- * @param {string} [options.transformations] - Custom transformation string, defaults to 'f_auto,q_auto'
+ * @param {string} [options.transformations] - Custom transformation string
+ * @param {number} [options.width] - Target max width in px
+ * @param {number} [options.height] - Target height in px (used with crop)
+ * @param {string} [options.crop] - Crop mode (defaults to 'limit', or 'fill' if height is set)
  * @returns {string} Optimized URL
  */
 export function optimizeCloudinaryUrl(url, options = {}) {
-  if (!url || typeof url !== 'string' || !url.includes('cloudinary.com')) {
+  if (!isCloudinaryUrl(url) || !url.includes('/upload/')) {
     return url;
   }
 
-  // Avoid duplicate injection
-  if (url.includes('/upload/f_auto') || url.includes('/upload/q_auto')) {
-    return url;
+  let transform = options.transformations;
+  if (!transform) {
+    const parts = ['f_auto', 'q_auto'];
+    if (options.width) {
+      parts.push(`w_${options.width}`);
+      if (options.height) {
+        parts.push(`h_${options.height}`);
+        parts.push(`c_${options.crop || 'fill'}`);
+      } else {
+        parts.push(`c_${options.crop || 'limit'}`);
+      }
+    }
+    transform = parts.join(',');
   }
 
-  const defaultTransform = 'f_auto,q_auto';
-  const transform = options.transformations || defaultTransform;
+  // Replace existing f_auto,q_auto segment cleanly if requesting sized variant
+  if (/\/upload\/(?:f_auto|q_auto)[^/]*\//.test(url)) {
+    if (options.width || options.transformations) {
+      return url.replace(/\/upload\/(?:f_auto|q_auto)[^/]*\//, `/upload/${transform}/`);
+    }
+    return url;
+  }
 
   // Insert transformations right after /upload/
   return url.replace('/upload/', `/upload/${transform}/`);
 }
 
 /**
+ * Returns an egress-optimized image URL for cards, thumbnails, or full views.
+ * - Cloudinary URLs get responsive width/crop/f_auto/q_auto transforms directly.
+ * - Other URLs (Supabase Storage, Unsplash, etc.) are returned for next/image optimization.
+ *
+ * @param {string} url
+ * @param {Object} [options]
+ * @param {number} [options.width]
+ * @param {number} [options.height]
+ * @param {string} [options.crop]
+ * @returns {string}
+ */
+export function getOptimizedImageUrl(url, options = {}) {
+  if (!url || typeof url !== 'string') return url;
+  if (isCloudinaryUrl(url)) {
+    return optimizeCloudinaryUrl(url, options);
+  }
+  return url;
+}
+
+/**
  * Generates an instant video thumbnail poster image from a Cloudinary video URL.
- * Grabs the initial frame (start offset 0s) and optimizes it as JPEG.
+ * Grabs the initial frame (start offset 0s) and optimizes it as a sized JPEG.
  *
  * @param {string} videoUrl
+ * @param {number} [width=640]
  * @returns {string|null}
  */
-export function getVideoPosterUrl(videoUrl) {
+export function getVideoPosterUrl(videoUrl, width = 640) {
   if (!videoUrl || typeof videoUrl !== 'string') return null;
 
   if (videoUrl.includes('cloudinary.com') && videoUrl.includes('/video/upload/')) {
-    return videoUrl
-      .replace('/video/upload/', '/video/upload/so_0,f_jpg,q_auto/')
+    const cleanUrl = videoUrl.replace(/\/video\/upload\/(?:f_auto|q_auto|so_0)[^/]*\//, '/video/upload/');
+    return cleanUrl
+      .replace('/video/upload/', `/video/upload/so_0,w_${width},c_limit,f_jpg,q_auto/`)
       .replace(/\.[^/.]+$/, '.jpg');
   }
 

@@ -1,9 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import slugify from "slugify";
+import Image from "next/image";
 import { useAppStore } from "@/store/useAppStore";
 import { getStateShortName } from "@/lib/locations";
+import {
+  getOptimizedImageUrl,
+  getVideoPosterUrl,
+  isVideoMedia,
+  shouldOptimizeWithNextImage,
+} from "@/lib/mediaUpload";
 import styles from "./PropertyCard.module.css";
 
 const formatPrice = (price) => {
@@ -30,6 +36,7 @@ export default function PropertyCard({
   bedrooms,
   sizeSqm,
   photo,
+  has_video = false,
   verified = true,
 }) {
   const { savedProperties, toggleSaveProperty } = useAppStore();
@@ -37,14 +44,9 @@ export default function PropertyCard({
 
   const transLabel = TRANSACTION_LABELS[transactionType] || transactionType;
   const stateLabel = getStateShortName(district);
-  const districtSlug = district ? slugify(district.toLowerCase()) : "unspecified";
   const detailUrl = slug.startsWith("/") ? slug : `/property/${slug}`;
-  const isVideo =
-    photo &&
-    (photo.endsWith(".mp4") ||
-      photo.endsWith(".webm") ||
-      photo.endsWith(".mov") ||
-      photo.includes("video"));
+  const isVideo = isVideoMedia(photo);
+  const showVideoBadge = Boolean(has_video) || isVideo;
 
   const handleSave = (e) => {
     e.preventDefault();
@@ -53,16 +55,24 @@ export default function PropertyCard({
   };
 
   const fallbackImage = 'https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&q=80&w=600';
-  const displayImage = isVideo ? fallbackImage : (photo || fallbackImage);
+  const rawImage = isVideo
+    ? (getVideoPosterUrl(photo, 640) || fallbackImage)
+    : (photo || fallbackImage);
+  const displayImage = getOptimizedImageUrl(rawImage, { width: 640 });
+  const useNextOptimizer = shouldOptimizeWithNextImage(displayImage);
 
   return (
     <Link href={detailUrl} className={styles.card}>
-      {/* Full-bleed Media — Egress optimized: Never autoplay video files on feed cards */}
-      <div
+      {/* Full-bleed Media — Lazy-loaded & CDN-cached via next/image to minimize Supabase Storage egress */}
+      <Image
+        src={displayImage}
+        alt={title || "Property listing"}
+        fill
+        sizes="(max-width: 768px) 100vw, (max-width: 1024px) 50vw, 33vw"
+        quality={75}
+        loading="lazy"
+        unoptimized={!useNextOptimizer}
         className={styles.media}
-        style={{
-          backgroundImage: `url('${displayImage}')`,
-        }}
       />
 
       {/* Gradient overlay — darkens from transparent to rich bottom */}
@@ -81,7 +91,7 @@ export default function PropertyCard({
         >
           {transLabel}
         </span>
-        {isVideo && (
+        {showVideoBadge && (
           <span className={styles.badgeVideo}>
             <i className="fa-solid fa-play"></i>
             Video Tour

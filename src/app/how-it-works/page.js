@@ -1,6 +1,6 @@
 import Link from "next/link";
 import styles from "./page.module.css";
-import { supabase } from "@/lib/supabase";
+import { getCachedHowItWorksData } from "@/lib/properties";
 
 export const metadata = {
   title: "How It Works — emanon",
@@ -8,14 +8,11 @@ export const metadata = {
     "Learn how emanon verifies every property owner, reviews every listing, and facilitates every deal to keep you safe.",
 };
 
-export const revalidate = 0;
+// Static marketing content: cache for 24 hours instead of querying Supabase on every visit
+export const revalidate = 86400;
 
 export default async function HowItWorksPage() {
-  const { data: stepsData } = await supabase.from('how_it_works_steps').select('*').order('number', { ascending: true });
-  const { data: trustPointsData } = await supabase.from('trust_points').select('*').order('id', { ascending: true });
-
-  const STEPS = stepsData || [];
-  const TRUST_POINTS = trustPointsData || [];
+  const { steps: STEPS, trustPoints: TRUST_POINTS } = await getCachedHowItWorksData();
 
   return (
     <>
@@ -32,7 +29,7 @@ export default async function HowItWorksPage() {
           }}>Our Process</span>
           <h1>Trust Built Into Every Step</h1>
           <p className={styles.heroSub}>
-            We're not an open marketplace. We're a managed, admin-curated directory
+            We&apos;re not an open marketplace. We&apos;re a managed, admin-curated directory
             that acts as a trusted middleman between verified property owners and serious buyers.
           </p>
         </div>

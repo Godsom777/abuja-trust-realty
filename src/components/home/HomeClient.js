@@ -1,18 +1,20 @@
 "use client";
 
-import React, { useState, useMemo, useEffect, useRef, Suspense } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback, useSyncExternalStore, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAppStore } from '@/store/useAppStore';
-import { 
-  SUPPORTED_STATES, 
-  ALL_LOCALITIES, 
-  getStateForLocality, 
-  getLocalitiesForState 
+import {
+  SUPPORTED_STATES,
+  ALL_LOCALITIES,
+  getLocalitiesForState
 } from '@/lib/locations';
 import PropertyGrid from '../property/PropertyGrid/PropertyGrid';
 import WhatsAppFAB from '../property/WhatsAppFAB/WhatsAppFAB';
 import RequestPropertyCTA from '../property/RequestPropertyCTA/RequestPropertyCTA';
 import styles from './HomeClient.module.css';
+
+const PAGE_SIZE = 12;
+const emptySubscribe = () => () => { };
 
 function SearchParamsHandler({ onFilterChange }) {
   const searchParams = useSearchParams();
@@ -73,28 +75,60 @@ function useCountUp(target, duration = 1600, startOnVisible = true) {
   return { count, ref };
 }
 
-export default function HomeClient({ initialListings = [], initialDistricts = [] }) {
+export default function HomeClient({
+  initialListings = [],
+  initialTotalCount,
+  initialHasMore = false,
+}) {
   const router = useRouter();
   const { savedProperties, viewMode, setViewMode } = useAppStore();
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedType, setSelectedType] = useState('all');
   const [selectedState, setSelectedState] = useState('all');
   const [selectedDistrict, setSelectedDistrict] = useState('all');
   const [sortBy, setSortBy] = useState('newest');
-
   const [filter, setFilter] = useState(null);
+
+  const initialTotal =
+    typeof initialTotalCount === 'number' ? initialTotalCount : initialListings.length;
+
+  // Track the default SSR feed (extended when user clicks Load More in default view)
+  const [defaultFeed, setDefaultFeed] = useState({
+    items: initialListings,
+    totalCount: initialTotal,
+    hasMore: initialHasMore,
+  });
+
+  // Track filtered/search/saved feed keyed by its query string (avoids sync setState in effect)
+  const [filteredFeed, setFilteredFeed] = useState({
+    queryKey: '',
+    items: [],
+    totalCount: 0,
+    hasMore: false,
+  });
+
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
+  const sentinelRef = useRef(null);
 
   // Animated counters
   const { count: propCount, ref: propRef } = useCountUp(120);
   const { count: respCount, ref: respRef } = useCountUp(48);
   const { count: verCount, ref: verRef } = useCountUp(100);
 
-  // Safe client-side hydration to prevent SSR mismatch
+  // Safe client-side store rehydration
   useEffect(() => {
     useAppStore.persist.rehydrate();
-    setMounted(true);
   }, []);
+
+  // Debounce search text to avoid firing a query on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   const currentViewMode = mounted ? viewMode : 'list';
 
@@ -112,70 +146,143 @@ export default function HomeClient({ initialListings = [], initialDistricts = []
     return getLocalitiesForState(selectedState);
   }, [selectedState]);
 
-  // Client-side filtering logic
-  const filteredListings = useMemo(() => {
-    let list = initialListings;
+  const isDefaultView =
+    filter !== 'saved' &&
+    selectedType === 'all' &&
+    selectedState === 'all' &&
+    selectedDistrict === 'all' &&
+    debouncedSearch === '' &&
+    sortBy === 'newest';
 
-    if (filter === 'saved') {
-      if (!mounted) return [];
-      list = list.filter(listing => savedProperties.includes(listing.id));
-    }
-
-    const filtered = list.filter((listing) => {
-      if (selectedType !== 'all' && (listing.transaction_type || '').toLowerCase() !== selectedType) {
-        return false;
+  const buildQueryParams = useCallback(
+    (offset) => {
+      const params = new URLSearchParams();
+      params.set('offset', String(offset));
+      params.set('limit', String(PAGE_SIZE));
+      if (selectedType !== 'all') params.set('transactionType', selectedType);
+      if (selectedState !== 'all') params.set('state', selectedState);
+      if (selectedDistrict !== 'all') params.set('district', selectedDistrict);
+      if (debouncedSearch) params.set('search', debouncedSearch);
+      if (sortBy !== 'newest') params.set('sortBy', sortBy);
+      if (filter === 'saved' && savedProperties.length > 0) {
+        params.set('ids', savedProperties.join(','));
       }
-      if (selectedState !== 'all') {
-        const itemState = listing.location_state || getStateForLocality(listing.location_area || listing.district);
-        if (itemState.toLowerCase() !== selectedState.toLowerCase()) {
-          return false;
+      return params.toString();
+    },
+    [selectedType, selectedState, selectedDistrict, debouncedSearch, sortBy, filter, savedProperties]
+  );
+
+  const isSavedEmpty = filter === 'saved' && mounted && savedProperties.length === 0;
+  const activeQueryKey = isDefaultView || isSavedEmpty ? '' : buildQueryParams(0);
+
+  // Fetch page 0 whenever non-default filters, sort, debounced search, or saved IDs change
+  useEffect(() => {
+    if (!activeQueryKey) return;
+    if (filter === 'saved' && !mounted) return;
+
+    const controller = new AbortController();
+
+    fetch(`/api/properties?${activeQueryKey}`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error('Fetch failed'))))
+      .then((data) => {
+        setFilteredFeed({
+          queryKey: activeQueryKey,
+          items: data.items || [],
+          totalCount:
+            typeof data.totalCount === 'number' ? data.totalCount : (data.items || []).length,
+          hasMore: Boolean(data.hasMore),
+        });
+      })
+      .catch((err) => {
+        if (err.name !== 'AbortError') {
+          console.error('Failed to filter properties:', err);
+          setFilteredFeed({
+            queryKey: activeQueryKey,
+            items: [],
+            totalCount: 0,
+            hasMore: false,
+          });
         }
-      }
-      if (selectedDistrict !== 'all') {
-        const area = (listing.location_area || listing.district || '').toLowerCase();
-        const city = (listing.location_city || '').toLowerCase();
-        const dist = selectedDistrict.toLowerCase();
-        if (area !== dist && city !== dist && !area.includes(dist)) return false;
-      }
-      if (searchQuery.trim() !== '') {
-        const query = searchQuery.toLowerCase();
-        const titleMatch = (listing.title || '').toLowerCase().includes(query);
-        const areaMatch = (listing.location_area || listing.district || '').toLowerCase().includes(query);
-        const cityMatch = (listing.location_city || '').toLowerCase().includes(query);
-        const stateMatch = (listing.location_state || getStateForLocality(listing.location_area || listing.district) || '').toLowerCase().includes(query);
-        const descMatch = (listing.description || '').toLowerCase().includes(query);
-        return titleMatch || areaMatch || cityMatch || stateMatch || descMatch;
-      }
-      return true;
-    });
+      });
 
-    const sorted = [...filtered];
-    if (sortBy === 'price-asc') {
-      sorted.sort((a, b) => (a.price_ngn || 0) - (b.price_ngn || 0));
-    } else if (sortBy === 'price-desc') {
-      sorted.sort((a, b) => (b.price_ngn || 0) - (a.price_ngn || 0));
-    } else if (sortBy === 'rooms-desc') {
-      sorted.sort((a, b) => (b.bedrooms || 0) - (a.bedrooms || 0));
-    } else if (sortBy === 'size-desc') {
-      sorted.sort((a, b) => (b.size_sqm || 0) - (a.size_sqm || 0));
-    } else if (sortBy === 'location-asc') {
-      sorted.sort((a, b) => {
-        const locA = (a.location_area || a.district || 'Abuja').toLowerCase();
-        const locB = (b.location_area || b.district || 'Abuja').toLowerCase();
-        return locA.localeCompare(locB);
-      });
-    } else if (sortBy === 'type-asc') {
-      sorted.sort((a, b) => {
-        const typeA = (a.property_type || a.propertyType || 'residential').toLowerCase();
-        const typeB = (b.property_type || b.propertyType || 'residential').toLowerCase();
-        return typeA.localeCompare(typeB);
-      });
-    } else {
-      sorted.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    return () => controller.abort();
+  }, [activeQueryKey, filter, mounted]);
+
+  const isFiltering = Boolean(activeQueryKey) && filteredFeed.queryKey !== activeQueryKey;
+
+  const currentFeed = isDefaultView
+    ? defaultFeed
+    : isSavedEmpty
+      ? { items: [], totalCount: 0, hasMore: false }
+      : filteredFeed;
+
+  const listings = currentFeed.items;
+  const totalCount = currentFeed.totalCount;
+  const hasMore = currentFeed.hasMore;
+
+  // Lazy-load next page on scroll or button click
+  const loadMore = useCallback(async () => {
+    if (isLoadingMore || isFiltering || !hasMore) return;
+    setIsLoadingMore(true);
+    try {
+      const res = await fetch(`/api/properties?${buildQueryParams(listings.length)}`);
+      if (!res.ok) throw new Error('Failed to load more');
+      const data = await res.json();
+      const nextItems = data.items || [];
+      const nextTotal = typeof data.totalCount === 'number' ? data.totalCount : totalCount;
+      const nextHasMore = Boolean(data.hasMore);
+
+      if (isDefaultView) {
+        setDefaultFeed((prev) => {
+          const seen = new Set(prev.items.map((item) => item.id));
+          return {
+            items: [...prev.items, ...nextItems.filter((item) => !seen.has(item.id))],
+            totalCount: nextTotal,
+            hasMore: nextHasMore,
+          };
+        });
+      } else {
+        setFilteredFeed((prev) => {
+          const seen = new Set(prev.items.map((item) => item.id));
+          return {
+            ...prev,
+            items: [...prev.items, ...nextItems.filter((item) => !seen.has(item.id))],
+            totalCount: nextTotal,
+            hasMore: nextHasMore,
+          };
+        });
+      }
+    } catch (err) {
+      console.error('Failed to load more properties:', err);
+    } finally {
+      setIsLoadingMore(false);
     }
+  }, [isLoadingMore, isFiltering, hasMore, buildQueryParams, listings.length, totalCount, isDefaultView]);
 
-    return sorted;
-  }, [initialListings, selectedType, selectedState, selectedDistrict, searchQuery, filter, savedProperties, mounted, sortBy]);
+  // Automatic IntersectionObserver lazy loading when user scrolls near bottom
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || !hasMore || isFiltering) return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          loadMore();
+        }
+      },
+      { rootMargin: '300px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMore, isFiltering, loadMore]);
+
+  // Ensure saved view reflects immediate un-saving locally without an extra DB roundtrip
+  const visibleListings = useMemo(() => {
+    if (filter === 'saved' && mounted) {
+      return listings.filter((item) => savedProperties.includes(item.id));
+    }
+    return listings;
+  }, [listings, filter, mounted, savedProperties]);
 
   return (
     <div className={styles.container}>
@@ -327,7 +434,9 @@ export default function HomeClient({ initialListings = [], initialDistricts = []
             <h2 className={styles.gridTitle}>
               {filter === 'saved' ? 'Saved Properties' : 'Vetted Properties'}
             </h2>
-            <span className={styles.count}>{filteredListings.length} found</span>
+            <span className={styles.count}>
+              {filter === 'saved' ? visibleListings.length : totalCount} found
+            </span>
           </div>
 
           {/* Segmented layout mode toggle */}
@@ -358,7 +467,7 @@ export default function HomeClient({ initialListings = [], initialDistricts = []
             </div>
             <h3 className={styles.savedEmptyTitle}>Your Saved Collection is Empty</h3>
             <p className={styles.savedEmptyText}>
-              Keep track of properties you're interested in. Tap the heart icon on any property card to save it here.
+              Keep track of properties you&apos;re interested in. Tap the heart icon on any property card to save it here.
             </p>
             <button
               onClick={() => router.push('/')}
@@ -371,15 +480,38 @@ export default function HomeClient({ initialListings = [], initialDistricts = []
         ) : (
           <>
             <PropertyGrid
-              properties={filteredListings}
-              loading={filter === 'saved' && !mounted}
+              properties={visibleListings}
+              loading={isFiltering || (filter === 'saved' && !mounted)}
               viewMode={currentViewMode}
               emptyMessage={
-                searchQuery || selectedType !== 'all' || selectedDistrict !== 'all'
+                searchQuery || selectedType !== 'all' || selectedDistrict !== 'all' || selectedState !== 'all'
                   ? "No properties match your current filters. Try resetting search or request a property directly below."
                   : "No properties listed yet. Check back soon!"
               }
             />
+
+            {/* Infinite scroll sentinel & Load More fallback */}
+            {hasMore && !isFiltering && (
+              <div ref={sentinelRef} className={styles.loadMoreWrap}>
+                <button
+                  type="button"
+                  onClick={loadMore}
+                  disabled={isLoadingMore}
+                  className={styles.loadMoreBtn}
+                >
+                  {isLoadingMore ? (
+                    <>
+                      <i className="fa-solid fa-spinner fa-spin"></i>
+                      Loading more properties...
+                    </>
+                  ) : (
+                    <>
+                      Load More Properties ({Math.max(0, totalCount - visibleListings.length)} remaining)
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
 
             {/* At the end of search results: Request A Property Button & Form */}
             {!(filter === 'saved' && !mounted) && (

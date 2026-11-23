@@ -1,11 +1,20 @@
 "use client";
 
-import React, { useEffect, useState } from 'react';
+import React, { useSyncExternalStore } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { formatConvertedPrice } from '@/lib/currency';
 import { useAppStore } from '@/store/useAppStore';
 import { getStateShortName } from '@/lib/locations';
+import {
+  getOptimizedImageUrl,
+  getVideoPosterUrl,
+  isVideoMedia,
+  shouldOptimizeWithNextImage,
+} from '@/lib/mediaUpload';
 import styles from './PropertyCard.module.css';
+
+const emptySubscribe = () => () => { };
 
 const TRANSACTION_LABELS = {
   sale: 'For Sale',
@@ -21,11 +30,7 @@ const STATUS_COLORS = {
 
 export default function PropertyCard({ property, viewMode = 'list' }) {
   const { currency, toggleSaveProperty, savedProperties } = useAppStore();
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
 
   if (!property) return null;
 
@@ -48,23 +53,18 @@ export default function PropertyCard({ property, viewMode = 'list' }) {
   const isSaved = mounted && savedProperties.includes(id);
 
   // Detect video walkthrough listings
-  const isVideoCover = Boolean(
-    cover_image_url && (
-      cover_image_url.endsWith('.mp4') ||
-      cover_image_url.endsWith('.webm') ||
-      cover_image_url.endsWith('.mov') ||
-      cover_image_url.includes('video')
-    )
-  );
-  const hasVideo = isVideoCover || (
+  const isVideoCover = isVideoMedia(cover_image_url);
+  const hasVideo = Boolean(property.has_video) || isVideoCover || (
     Array.isArray(features) && features.some(f => typeof f === 'string' && f.toLowerCase().includes('video'))
   );
 
-  // Egress Saver: Never stream video files in listing cards. Use photo cover with video badge.
+  // Egress Saver: Never stream video files in listing cards. Use poster/photo cover with video badge.
   const fallbackCover = 'https://images.unsplash.com/photo-1600596542815-ffad4c1539a9?auto=format&fit=crop&q=80&w=800';
-  const displayImage = isVideoCover 
-    ? (photo && !photo.endsWith('.mp4') ? photo : fallbackCover) 
+  const rawImage = isVideoCover
+    ? (getVideoPosterUrl(cover_image_url, 640) || (photo && !isVideoMedia(photo) ? photo : fallbackCover))
     : (cover_image_url || photo || fallbackCover);
+  const displayImage = getOptimizedImageUrl(rawImage, { width: 640 });
+  const useNextOptimizer = shouldOptimizeWithNextImage(displayImage);
 
   const formattedPrice = price_ngn
     ? formatConvertedPrice(price_ngn, currency, true)
@@ -75,8 +75,8 @@ export default function PropertyCard({ property, viewMode = 'list' }) {
   // Compact size display
   const sizeDisplay = size_sqm && size_sqm > 0
     ? (size_sqm >= 10000
-        ? `${(size_sqm / 10000).toFixed(2)}ha`
-        : `${size_sqm.toLocaleString()}sqm`)
+      ? `${(size_sqm / 10000).toFixed(2)}ha`
+      : `${size_sqm.toLocaleString()}sqm`)
     : null;
 
   const handleSaveClick = (e) => {
@@ -95,11 +95,15 @@ export default function PropertyCard({ property, viewMode = 'list' }) {
     >
       {/* ── Full-bleed Media ── */}
       <div className={styles.mediaWrap}>
-        <img
+        <Image
           src={displayImage}
-          alt={title}
-          className={styles.media}
+          alt={title || 'Property listing'}
+          fill
+          sizes={viewMode === 'grid' ? '(max-width: 768px) 50vw, 320px' : '(max-width: 768px) 100vw, 600px'}
+          quality={75}
           loading="lazy"
+          unoptimized={!useNextOptimizer}
+          className={styles.media}
         />
 
         {/* Rich gradient overlay */}

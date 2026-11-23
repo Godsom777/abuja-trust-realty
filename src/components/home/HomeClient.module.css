@@ -394,6 +394,41 @@
 }
 
 /* ─────────────────────────────────────
+   LOAD MORE / INFINITE SCROLL
+───────────────────────────────────── */
+.loadMoreWrap {
+  display: flex;
+  justify-content: center;
+  padding: 12px 0 4px;
+}
+
+.loadMoreBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 24px;
+  border-radius: var(--radius-button);
+  border: 1.5px solid var(--color-border);
+  background-color: var(--color-card);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition-smooth);
+}
+
+.loadMoreBtn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.loadMoreBtn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+/* ─────────────────────────────────────
    TRUST SECTION
 ───────────────────────────────────── */
 .trustSection {

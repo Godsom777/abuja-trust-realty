@@ -1,21 +1,20 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Image from 'next/image';
 import { supabase } from '@/lib/supabase';
 import { formatConvertedPrice } from '@/lib/currency';
-import { compressImage } from '@/lib/imageCompression';
-import { uploadMediaFile, isVideoMedia } from '@/lib/mediaUpload';
+import { uploadMediaFile, isVideoMedia, getOptimizedImageUrl, getVideoPosterUrl, shouldOptimizeWithNextImage } from '@/lib/mediaUpload';
 import Badge from '@/components/ui/Badge/Badge';
 import slugify from 'slugify';
 import styles from './page.module.css';
-import { 
-  SUPPORTED_STATES, 
-  DEFAULT_STATE, 
-  getStateForLocality, 
-  getLocalitiesForState, 
-  getStateShortName, 
-  ALL_LOCALITIES 
+import {
+  SUPPORTED_STATES,
+  DEFAULT_STATE,
+  getStateForLocality,
+  getLocalitiesForState,
+  getStateShortName,
+  ALL_LOCALITIES
 } from '@/lib/locations';
 
 const DEFAULT_DISTRICTS = ALL_LOCALITIES;
@@ -28,21 +27,45 @@ const COVER_IMAGE_PRESETS = [
   { label: "Premium Apartment", url: "https://images.unsplash.com/photo-1545324418-cc1a3fa10c00?auto=format&fit=crop&q=80&w=1200" }
 ];
 
+const ADMIN_LISTINGS_PAGE_SIZE = 30;
+const ADMIN_ENQUIRIES_PAGE_SIZE = 50;
+const ADMIN_LISTING_COLUMNS =
+  'id, title, slug, district, state, price_ngn, bedrooms, size_sqm, transaction_type, property_type, status, photo, structure_type, title_document, created_at';
+
+// Trigger on-demand ISR cache revalidation after admin mutations
+function triggerRevalidate(slug) {
+  fetch('/api/revalidate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(slug ? { slug } : {}),
+  }).catch((err) => {
+    console.warn('Background cache revalidation skipped:', err);
+  });
+}
+
 export default function AdminPortal() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [passcode, setPasscode] = useState('');
   const [authError, setAuthError] = useState('');
   const [activeTab, setActiveTab] = useState('listings'); // 'listings' | 'create' | 'enquiries'
 
-  // Listings data
+  // Listings data (paginated & column-trimmed to minimize egress)
   const [listings, setListings] = useState([]);
+  const [listingsTotal, setListingsTotal] = useState(0);
+  const [listingsHasMore, setListingsHasMore] = useState(false);
   const [loadingListings, setLoadingListings] = useState(false);
+  const [loadingMoreListings, setLoadingMoreListings] = useState(false);
+  const [listingsLoaded, setListingsLoaded] = useState(false);
   const [listingsError, setListingsError] = useState('');
   const [deleteId, setDeleteId] = useState(null);
 
-  // Enquiries data
+  // Enquiries data (lazy-loaded only when tab is opened, with head-only count for stats)
   const [enquiries, setEnquiries] = useState([]);
+  const [enquiriesTotal, setEnquiriesTotal] = useState(0);
+  const [enquiriesHasMore, setEnquiriesHasMore] = useState(false);
   const [loadingEnquiries, setLoadingEnquiries] = useState(false);
+  const [loadingMoreEnquiries, setLoadingMoreEnquiries] = useState(false);
+  const [enquiriesLoaded, setEnquiriesLoaded] = useState(false);
 
   // Upload States
   const [coverLoading, setCoverLoading] = useState(false);
@@ -148,7 +171,7 @@ export default function AdminPortal() {
     e.preventDefault();
     const inputPass = (passcode || '').trim();
     console.log("Passcode attempt in emanon Admin:", inputPass);
-    
+
     if (inputPass === '7890' || inputPass === 'admin7890') {
       setIsAuthenticated(true);
       setAuthError('');
@@ -165,9 +188,11 @@ export default function AdminPortal() {
     }
   };
 
-  // Restore session
+  // Restore session asynchronously to avoid synchronous setState in effect
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    let active = true;
+    Promise.resolve().then(() => {
+      if (!active || typeof window === 'undefined') return;
       try {
         const session = localStorage.getItem('emanon_admin_session') || localStorage.getItem('abujatrust_admin_session');
         if (session === 'active') {
@@ -176,7 +201,10 @@ export default function AdminPortal() {
       } catch (err) {
         console.warn("Local storage read blocked by browser settings/sandbox:", err);
       }
-    }
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleSignOut = () => {
@@ -191,82 +219,146 @@ export default function AdminPortal() {
     }
   };
 
-  // Fetch Listings
-  const fetchListings = async () => {
-    setLoadingListings(true);
-    setListingsError('');
+  const listingsLengthRef = useRef(0);
+  const enquiriesLengthRef = useRef(0);
+
+  const mapAdminListingRow = useCallback((item) => {
+    const area = item.district || item.location_area || 'Abuja';
+    const inferredState = getStateForLocality(area);
+    const state =
+      item.state && item.state !== 'Abuja' && item.state !== 'Abuja (FCT)'
+        ? item.state
+        : inferredState;
+    return {
+      ...item,
+      cover_image_url: item.photo || item.cover_image_url || null,
+      location_area: area,
+      location_state: state,
+      location_city: item.location_city || getStateShortName(state),
+    };
+  }, []);
+
+  // Fetch Listings (paginated & column-trimmed — skips heavy description/gallery_urls)
+  const fetchListings = useCallback(async (append = false) => {
+    const offset = append ? listingsLengthRef.current : 0;
+    if (append) {
+      setLoadingMoreListings(true);
+    } else {
+      setLoadingListings(true);
+      setListingsError('');
+    }
     try {
-      const { data, error } = await supabase
+      const { data, count, error } = await supabase
         .from('properties')
-        .select('*')
-        .order('created_at', { ascending: false });
+        .select(ADMIN_LISTING_COLUMNS, { count: 'exact' })
+        .order('created_at', { ascending: false })
+        .range(offset, offset + ADMIN_LISTINGS_PAGE_SIZE - 1);
 
       if (error) {
         console.error("fetchListings error:", error);
         setListingsError(error.message || 'Failed to fetch properties from database.');
       } else if (data) {
-        // Map database fields to ensure safe client rendering
-        const mapped = data.map(item => {
-          const area = item.district || item.location_area || 'Abuja';
-          const state = item.state || getStateForLocality(area);
-          return {
-            ...item,
-            cover_image_url: item.photo || item.cover_image_url || null,
-            location_area: area,
-            location_state: state,
-            location_city: item.location_city || getStateShortName(state)
-          };
+        const mapped = data.map(mapAdminListingRow);
+        const total = typeof count === 'number' ? count : offset + mapped.length;
+        setListings((prev) => {
+          const next = !append
+            ? mapped
+            : [...prev, ...mapped.filter((row) => !prev.some((existing) => existing.id === row.id))];
+          listingsLengthRef.current = next.length;
+          return next;
         });
-        setListings(mapped);
+        setListingsTotal(total);
+        setListingsHasMore(offset + mapped.length < total);
+        setListingsLoaded(true);
       }
     } catch (err) {
       console.error(err);
       setListingsError(err.message || 'An unexpected error occurred while fetching properties.');
     }
     setLoadingListings(false);
-  };
+    setLoadingMoreListings(false);
+  }, [mapAdminListingRow]);
 
-  // Fetch Enquiries
-  const fetchEnquiries = async () => {
-    setLoadingEnquiries(true);
+  // Lightweight HEAD-only count for enquiry stat card (transfers 0 rows)
+  const fetchEnquiriesCount = useCallback(async () => {
     try {
-      const { data, error } = await supabase
+      const { count, error } = await supabase
         .from('enquiry_log')
-        .select('*')
-        .order('clicked_at', { ascending: false });
+        .select('id', { count: 'exact', head: true });
+      if (!error && typeof count === 'number') {
+        setEnquiriesTotal(count);
+      }
+    } catch (err) {
+      console.warn('Could not fetch enquiry count:', err);
+    }
+  }, []);
+
+  // Fetch Enquiries lazily (paginated, lean columns only)
+  const fetchEnquiries = useCallback(async (append = false) => {
+    const offset = append ? enquiriesLengthRef.current : 0;
+    if (append) {
+      setLoadingMoreEnquiries(true);
+    } else {
+      setLoadingEnquiries(true);
+    }
+    try {
+      const { data, count, error } = await supabase
+        .from('enquiry_log')
+        .select('id, property_title, property_location, currency_shown, clicked_at', { count: 'exact' })
+        .order('clicked_at', { ascending: false })
+        .range(offset, offset + ADMIN_ENQUIRIES_PAGE_SIZE - 1);
 
       if (data && !error) {
-        setEnquiries(data);
+        const total = typeof count === 'number' ? count : offset + data.length;
+        setEnquiries((prev) => {
+          const next = !append
+            ? data
+            : [...prev, ...data.filter((row) => !prev.some((existing) => existing.id === row.id))];
+          enquiriesLengthRef.current = next.length;
+          return next;
+        });
+        setEnquiriesTotal(total);
+        setEnquiriesHasMore(offset + data.length < total);
+        setEnquiriesLoaded(true);
       }
     } catch (err) {
       console.error(err);
     }
     setLoadingEnquiries(false);
-  };
+    setLoadingMoreEnquiries(false);
+  }, []);
 
-  // Load listings and enquiries on authentication mount to populate dashboard stats
+  // Load initial listings page + head-only enquiry count once on authentication
   useEffect(() => {
-    if (isAuthenticated) {
-      fetchListings();
-      fetchEnquiries();
-    }
-  }, [isAuthenticated]);
+    if (!isAuthenticated || listingsLoaded) return;
+    let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      fetchListings(false);
+      fetchEnquiriesCount();
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, listingsLoaded, fetchListings, fetchEnquiriesCount]);
 
-  // Refetch when tabs switch to ensure real-time data freshness
+  // Lazily fetch enquiry rows ONLY the first time the admin opens the Enquiries tab
   useEffect(() => {
-    if (isAuthenticated) {
-      if (activeTab === 'listings') {
-        fetchListings();
-      } else if (activeTab === 'enquiries') {
-        fetchEnquiries();
-      }
-    }
-  }, [activeTab]);
+    if (!isAuthenticated || activeTab !== 'enquiries' || enquiriesLoaded) return;
+    let active = true;
+    Promise.resolve().then(() => {
+      if (!active) return;
+      fetchEnquiries(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated, activeTab, enquiriesLoaded, fetchEnquiries]);
 
   // Form input changes
   const handleInputChange = (e) => {
     const { name, value } = e.target;
-    
+
     if (name === 'location_state') {
       const locs = getLocalitiesForState(value);
       setFormData(prev => ({
@@ -308,7 +400,7 @@ export default function AdminPortal() {
   };
 
   // Status toggle from the listing grid/row
-  const toggleStatus = async (id, currentStatus) => {
+  const toggleStatus = async (id, currentStatus, slug) => {
     const statusMap = {
       'available': 'reserved',
       'reserved': 'sold',
@@ -325,6 +417,7 @@ export default function AdminPortal() {
 
       if (!error) {
         setListings(prev => prev.map(item => item.id === id ? { ...item, status: nextStatus } : item));
+        triggerRevalidate(slug);
       }
     } catch (err) {
       console.error(err);
@@ -332,7 +425,7 @@ export default function AdminPortal() {
   };
 
   // Delete action
-  const deleteListing = async (id) => {
+  const deleteListing = async (id, slug) => {
     try {
       const { error } = await supabase
         .from('properties')
@@ -341,18 +434,20 @@ export default function AdminPortal() {
 
       if (!error) {
         setListings(prev => prev.filter(item => item.id !== id));
+        setListingsTotal(prev => Math.max(0, prev - 1));
         setDeleteId(null);
+        triggerRevalidate(slug);
       }
     } catch (err) {
       console.error(err);
     }
   };
 
-  // Handle Edit Trigger
+  // Handle Edit Trigger — lazily fetches heavy detail columns only for the edited row
   const handleEditClick = async (item) => {
     setEditingId(item.id);
     setActiveTab('create'); // Switch to the form tab
-    
+
     // Check if the structure_type is one of the dropdown values
     const standardTypes = [
       "Detached Duplex", "Semi-Detached Duplex", "Terrace Duplex",
@@ -360,14 +455,14 @@ export default function AdminPortal() {
       "Semi-Detached House", "Terrace House", "Bungalow", "Duplex",
       "Terrace", "Penthouse", "Apartment", "Mansion"
     ];
-    
+
     const isStandard = !item.structure_type || standardTypes.includes(item.structure_type);
 
     const area = item.district || item.location_area || 'Maitama';
-    const state = item.state || item.location_state || getStateForLocality(area);
+    const state = item.location_state || getStateForLocality(area);
     const city = item.location_city || getStateShortName(state);
 
-    // Load listing core fields into formData
+    // Populate known fields immediately for instant UI responsiveness
     setFormData({
       title: item.title || '',
       description: item.description || '',
@@ -382,40 +477,55 @@ export default function AdminPortal() {
       property_type: item.property_type || 'residential',
       status: item.status || 'available',
       cover_image_url: item.photo || item.cover_image_url || COVER_IMAGE_PRESETS[0].url,
-      features: item.features ? item.features.join(', ') : '',
+      features: Array.isArray(item.features) ? item.features.join(', ') : '',
       structure_type: item.structure_type ? (isStandard ? item.structure_type : 'Other') : '',
       custom_structure_type: item.structure_type ? (isStandard ? '' : item.structure_type) : '',
       title_document: item.title_document || ''
     });
 
-    // Load existing gallery media: prefer consolidated gallery_urls column, fallback to property_media table
-    if (item.gallery_urls && Array.isArray(item.gallery_urls) && item.gallery_urls.length > 0) {
-      const urls = [...item.gallery_urls];
-      if (item.video_url && !urls.includes(item.video_url)) {
-        urls.push(item.video_url);
-      }
-      setGalleryUrls(urls);
-      setGalleryLoading(false);
-    } else {
-      setGalleryLoading(true);
-      try {
-        const { data, error } = await supabase
-          .from('property_media')
-          .select('url')
-          .eq('property_id', item.id)
-          .order('display_order', { ascending: true });
+    // Lazily load description, features, and gallery media only for this single listing
+    setGalleryLoading(true);
+    try {
+      const { data: detailRow, error: detailErr } = await supabase
+        .from('properties')
+        .select('description, features, gallery_urls, video_url')
+        .eq('id', item.id)
+        .maybeSingle();
 
-        if (data && !error && data.length > 0) {
-          setGalleryUrls(data.map(m => m.url));
-        } else {
-          setGalleryUrls([]);
+      if (detailRow && !detailErr) {
+        setFormData(prev => ({
+          ...prev,
+          description: detailRow.description || '',
+          features: Array.isArray(detailRow.features) ? detailRow.features.join(', ') : ''
+        }));
+
+        if (Array.isArray(detailRow.gallery_urls) && detailRow.gallery_urls.length > 0) {
+          const urls = [...detailRow.gallery_urls];
+          if (detailRow.video_url && !urls.includes(detailRow.video_url)) {
+            urls.push(detailRow.video_url);
+          }
+          setGalleryUrls(urls);
+          return;
         }
-      } catch (err) {
-        console.error("Failed to load gallery for edit:", err);
-        setGalleryUrls([]);
-      } finally {
-        setGalleryLoading(false);
       }
+
+      // Fallback for legacy rows still in property_media table
+      const { data: legacyMedia, error: legacyErr } = await supabase
+        .from('property_media')
+        .select('url')
+        .eq('property_id', item.id)
+        .order('display_order', { ascending: true });
+
+      if (legacyMedia && !legacyErr && legacyMedia.length > 0) {
+        setGalleryUrls(legacyMedia.map(m => m.url));
+      } else {
+        setGalleryUrls([]);
+      }
+    } catch (err) {
+      console.error("Failed to load details for edit:", err);
+      setGalleryUrls([]);
+    } finally {
+      setGalleryLoading(false);
     }
   };
 
@@ -503,49 +613,29 @@ export default function AdminPortal() {
     try {
       if (editingId) {
         // UPDATE existing listing in properties table (single source of truth)
-        const { error } = await supabase
+        const { data: updatedRow, error } = await supabase
           .from('properties')
           .update(dbPayload)
-          .eq('id', editingId);
+          .eq('id', editingId)
+          .select('slug')
+          .maybeSingle();
 
         if (error) throw error;
 
-        // Sync legacy property_media table quietly in background for full backwards compatibility
-        try {
-          await supabase
-            .from('property_media')
-            .delete()
-            .eq('property_id', editingId);
-
-          if (galleryUrls.length > 0) {
-            const mediaPayload = galleryUrls.map((url, idx) => ({
-              property_id: editingId,
-              url: url,
-              is_video: isVideoMedia(url),
-              display_order: idx
-            }));
-
-            await supabase
-              .from('property_media')
-              .insert(mediaPayload);
-          }
-        } catch (syncErr) {
-          console.warn("Legacy property_media sync skipped:", syncErr);
-        }
-
+        triggerRevalidate(updatedRow?.slug);
         setFormSuccessMessage(`Property Listing successfully updated!`);
         resetForm();
-        fetchListings(); // Refresh registry
+        fetchListings(false); // Refresh registry
       } else {
         // CREATE new listing
         // 1. Generate SEO Slug
         const bedPart = formData.bedrooms ? `${formData.bedrooms}-bedroom-` : '';
         const typePart = slugify(formData.property_type.toLowerCase());
         const areaPart = slugify(formData.location_area.toLowerCase());
-        
+
         let baseSlug = `${bedPart}${typePart}-${areaPart}`;
         if (!baseSlug) baseSlug = slugify(cleanTitle.toLowerCase());
-        
+
         const suffix = Math.random().toString(36).substring(2, 6).toUpperCase();
         const finalSlug = `${baseSlug}-${suffix}`;
 
@@ -555,33 +645,16 @@ export default function AdminPortal() {
           created_at: new Date().toISOString()
         };
 
-        const { data, error } = await supabase
+        const { error } = await supabase
           .from('properties')
-          .insert([insertPayload])
-          .select();
+          .insert([insertPayload]);
 
         if (error) throw error;
 
-        // Sync legacy property_media table quietly in background
-        if (data && data[0] && galleryUrls.length > 0) {
-          try {
-            const mediaPayload = galleryUrls.map((url, idx) => ({
-              property_id: data[0].id,
-              url: url,
-              is_video: isVideoMedia(url),
-              display_order: idx
-            }));
-
-            await supabase
-              .from('property_media')
-              .insert(mediaPayload);
-          } catch (syncErr) {
-            console.warn("Legacy property_media sync skipped:", syncErr);
-          }
-        }
-
+        triggerRevalidate(finalSlug);
         setFormSuccessMessage(`Property Listing successfully published! Slug: ${finalSlug}`);
         resetForm();
+        fetchListings(false);
       }
     } catch (err) {
       setFormErrorMessage(err.message || `Failed to ${editingId ? 'update' : 'publish'} listing to Supabase.`);
@@ -606,7 +679,7 @@ export default function AdminPortal() {
           </div>
           <h1 className={styles.authTitle}>Administrative Panel</h1>
           <p className={styles.authSubtitle}>Enter the administrator security code to access control metrics.</p>
-          
+
           <form onSubmit={handleLogin} className={styles.authForm}>
             <input
               type="text"
@@ -619,7 +692,7 @@ export default function AdminPortal() {
               autoFocus
             />
             {authError && <p className={styles.authError}>{authError}</p>}
-            
+
             <button type="submit" className={styles.authBtn}>
               Unlock Control Dashboard
             </button>
@@ -743,10 +816,10 @@ export default function AdminPortal() {
               </div>
               <div className={styles.statInfo}>
                 <span className={styles.statLabel}>Total Listings</span>
-                <span className={styles.statValue}>{listings.length}</span>
+                <span className={styles.statValue}>{listingsTotal || listings.length}</span>
               </div>
             </div>
-            
+
             <div className={styles.statCard}>
               <div className={styles.statIcon} style={{ background: '#E8F5EE', color: '#2D7D52' }}>
                 <i className="fa-solid fa-circle-check"></i>
@@ -783,7 +856,7 @@ export default function AdminPortal() {
               </div>
               <div className={styles.statInfo}>
                 <span className={styles.statLabel}>Enquiry Clicks</span>
-                <span className={styles.statValue}>{enquiries.length}</span>
+                <span className={styles.statValue}>{enquiriesTotal}</span>
               </div>
             </div>
           </div>
@@ -791,13 +864,26 @@ export default function AdminPortal() {
 
         {/* Dynamic Content Panel */}
         <main className={styles.contentArea}>
-          
+
           {/* Manage Listings TAB */}
           {activeTab === 'listings' && (
             <div className={styles.tabContent}>
               <div className={styles.sectionHeader}>
                 <h2 className={styles.sectionTitle}>Property Registry</h2>
-                <span className={styles.counter}>{listings.length} Listings Total</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span className={styles.counter}>
+                    Showing {listings.length} of {listingsTotal || listings.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => fetchListings(false)}
+                    disabled={loadingListings}
+                    className={styles.presetBtn}
+                    title="Refresh listings"
+                  >
+                    <i className={`fa-solid fa-rotate ${loadingListings ? 'fa-spin' : ''}`}></i> Refresh
+                  </button>
+                </div>
               </div>
 
               {listingsError && (
@@ -830,84 +916,122 @@ export default function AdminPortal() {
                 </div>
               ) : listings.length === 0 ? (
                 <div className={styles.empty}>
-                  <p>No listings exist in the registry. Head to the 'Add Property' tab to seed listings.</p>
+                  <p>No listings exist in the registry. Head to the &apos;Add Property&apos; tab to seed listings.</p>
                 </div>
               ) : (
                 <div className={styles.list}>
                   {listings.map((item) => {
                     const thumbUrl = item.cover_image_url || COVER_IMAGE_PRESETS[0].url;
-                    const isVideo = thumbUrl.endsWith('.mp4') || thumbUrl.endsWith('.webm') || thumbUrl.endsWith('.mov') || thumbUrl.includes('video');
+                    const isVideo = isVideoMedia(thumbUrl);
+                    const posterThumb = isVideo ? getVideoPosterUrl(thumbUrl, 160) : null;
+                    const optimizedThumb = !isVideo
+                      ? getOptimizedImageUrl(thumbUrl, { width: 160, height: 120, crop: 'fill' })
+                      : posterThumb;
                     return (
                       <div key={item.id} className={styles.listingRow}>
-                        {isVideo ? (
-                          <video
-                            src={thumbUrl}
-                            className={styles.rowThumb}
-                            muted
-                          />
-                        ) : (
-                          <img
-                            src={thumbUrl}
-                            alt={item.title}
+                        {optimizedThumb ? (
+                          <Image
+                            src={optimizedThumb}
+                            alt={item.title || 'Property thumbnail'}
+                            width={80}
+                            height={60}
+                            quality={60}
+                            loading="lazy"
+                            unoptimized={!shouldOptimizeWithNextImage(optimizedThumb)}
                             className={item.cover_image_url ? styles.rowThumb : `${styles.rowThumb} ${styles.thumbFallback}`}
                           />
-                        )}
-                      
-                      <div className={styles.rowInfo}>
-                        <h4 className={styles.rowTitle}>{item.title}</h4>
-                        <p className={styles.rowSpecs}>
-                          {item.location_area}, {item.location_state || getStateForLocality(item.location_area)} · {formatConvertedPrice(item.price_ngn, 'ngn')} · {item.bedrooms || 0} Bed{item.structure_type ? ` · ${item.structure_type}` : ''}
-                        </p>
-                      </div>
-
-                      <div className={styles.rowActions}>
-                        {/* Status Toggle Trigger */}
-                        <button
-                          onClick={() => toggleStatus(item.id, item.status)}
-                          className={styles.statusToggleBtn}
-                          title="Click to cycle status"
-                        >
-                          <Badge status={item.status} />
-                        </button>
-
-                        {/* Quick Approve Action */}
-                        {item.status === 'pending' && (
-                          <button
-                            onClick={() => toggleStatus(item.id, 'pending')}
-                            className={styles.approveRowBtn}
-                            title="Approve and Publish Listing"
-                          >
-                            <i className="fa-solid fa-circle-check"></i> Approve
-                          </button>
-                        )}
-
-                        {/* Edit Action Button */}
-                        <button
-                          onClick={() => handleEditClick(item)}
-                          className={styles.editRowBtn}
-                          title="Edit Listing"
-                        >
-                          <i className="fa-solid fa-pen-to-square"></i>
-                        </button>
-
-                        {/* Delete Trigger */}
-                        {deleteId === item.id ? (
-                          <div className={styles.confirmDelete}>
-                            <button onClick={() => deleteListing(item.id)} className={styles.confirmBtn}>Confirm</button>
-                            <button onClick={() => setDeleteId(null)} className={styles.cancelBtn}>Cancel</button>
-                          </div>
                         ) : (
-                          <button
-                            onClick={() => setDeleteId(item.id)}
-                            className={styles.deleteBtn}
-                            title="Delete Listing"
+                          <div
+                            className={styles.rowThumb}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              background: '#1a1512',
+                              color: '#fff',
+                            }}
+                            title="Video listing"
                           >
-                            <i className="fa-solid fa-trash-can"></i>
-                          </button>
+                            <i className="fa-solid fa-film"></i>
+                          </div>
                         )}
+
+                        <div className={styles.rowInfo}>
+                          <h4 className={styles.rowTitle}>{item.title}</h4>
+                          <p className={styles.rowSpecs}>
+                            {item.location_area}, {item.location_state || getStateForLocality(item.location_area)} · {formatConvertedPrice(item.price_ngn, 'ngn')} · {item.bedrooms || 0} Bed{item.structure_type ? ` · ${item.structure_type}` : ''}
+                          </p>
+                        </div>
+
+                        <div className={styles.rowActions}>
+                          {/* Status Toggle Trigger */}
+                          <button
+                            onClick={() => toggleStatus(item.id, item.status, item.slug)}
+                            className={styles.statusToggleBtn}
+                            title="Click to cycle status"
+                          >
+                            <Badge status={item.status} />
+                          </button>
+
+                          {/* Quick Approve Action */}
+                          {item.status === 'pending' && (
+                            <button
+                              onClick={() => toggleStatus(item.id, 'pending', item.slug)}
+                              className={styles.approveRowBtn}
+                              title="Approve and Publish Listing"
+                            >
+                              <i className="fa-solid fa-circle-check"></i> Approve
+                            </button>
+                          )}
+
+                          {/* Edit Action Button */}
+                          <button
+                            onClick={() => handleEditClick(item)}
+                            className={styles.editRowBtn}
+                            title="Edit Listing"
+                          >
+                            <i className="fa-solid fa-pen-to-square"></i>
+                          </button>
+
+                          {/* Delete Trigger */}
+                          {deleteId === item.id ? (
+                            <div className={styles.confirmDelete}>
+                              <button onClick={() => deleteListing(item.id, item.slug)} className={styles.confirmBtn}>Confirm</button>
+                              <button onClick={() => setDeleteId(null)} className={styles.cancelBtn}>Cancel</button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => setDeleteId(item.id)}
+                              className={styles.deleteBtn}
+                              title="Delete Listing"
+                            >
+                              <i className="fa-solid fa-trash-can"></i>
+                            </button>
+                          )}
+                        </div>
                       </div>
+                    )
+                  })}
+
+                  {listingsHasMore && (
+                    <div style={{ display: 'flex', justifyContent: 'center', paddingTop: '14px' }}>
+                      <button
+                        type="button"
+                        onClick={() => fetchListings(true)}
+                        disabled={loadingMoreListings}
+                        className={styles.presetBtn}
+                        style={{ padding: '10px 20px' }}
+                      >
+                        {loadingMoreListings ? (
+                          <>
+                            <i className="fa-solid fa-spinner fa-spin"></i> Loading more...
+                          </>
+                        ) : (
+                          <>Load More Listings ({Math.max(0, listingsTotal - listings.length)} remaining)</>
+                        )}
+                      </button>
                     </div>
-                  )})}
+                  )}
                 </div>
               )}
             </div>
@@ -926,7 +1050,7 @@ export default function AdminPortal() {
                   </span>
                 )}
               </div>
-              
+
               <form onSubmit={handleSubmit} className={styles.form}>
                 {formSuccessMessage && <div className={styles.successMessage}><i className="fa-solid fa-circle-check"></i> {formSuccessMessage}</div>}
                 {formErrorMessage && <div className={styles.errorMessage}><i className="fa-solid fa-circle-exclamation"></i> {formErrorMessage}</div>}
@@ -1145,7 +1269,7 @@ export default function AdminPortal() {
                           {coverLoading ? (uploadProgress?.text || 'Uploading image...') : 'Choose Cover Image from Device'}
                         </label>
                       </div>
-                      
+
                       <div className={styles.inputSpacing}>
                         <span className={styles.orSpan}>— OR paste image URL —</span>
                         <input
@@ -1158,7 +1282,7 @@ export default function AdminPortal() {
                           className={styles.input}
                         />
                       </div>
-                      
+
                       {/* Visual presets row */}
                       <div className={styles.presetsRow}>
                         {COVER_IMAGE_PRESETS.map((preset, idx) => (
@@ -1199,9 +1323,24 @@ export default function AdminPortal() {
                             return (
                               <div key={idx} className={styles.mediaPreviewItem}>
                                 {isVideo ? (
-                                  <video src={mediaItem} className={styles.previewMedia} muted />
+                                  <video
+                                    src={mediaItem}
+                                    poster={getVideoPosterUrl(mediaItem, 240) || undefined}
+                                    preload="none"
+                                    className={styles.previewMedia}
+                                    muted
+                                  />
                                 ) : (
-                                  <img src={mediaItem} alt={`Uploaded ${idx + 1}`} className={styles.previewMedia} />
+                                  <Image
+                                    src={getOptimizedImageUrl(mediaItem, { width: 240, height: 180, crop: 'fill' })}
+                                    alt={`Uploaded ${idx + 1}`}
+                                    width={120}
+                                    height={90}
+                                    quality={60}
+                                    loading="lazy"
+                                    unoptimized={!shouldOptimizeWithNextImage(mediaItem)}
+                                    className={styles.previewMedia}
+                                  />
                                 )}
                                 <button
                                   type="button"
@@ -1278,7 +1417,7 @@ export default function AdminPortal() {
                       </>
                     )}
                   </button>
-                  
+
                   {editingId && (
                     <button
                       type="button"
@@ -1298,7 +1437,18 @@ export default function AdminPortal() {
             <div className={styles.tabContent}>
               <div className={styles.sectionHeader}>
                 <h2 className={styles.sectionTitle}>Enquiry Logs Metrics</h2>
-                <span className={styles.counter}>{enquiries.length} Inquiries Clicked</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <span className={styles.counter}>{enquiriesTotal} Inquiries Clicked</span>
+                  <button
+                    type="button"
+                    onClick={() => fetchEnquiries(false)}
+                    disabled={loadingEnquiries}
+                    className={styles.presetBtn}
+                    title="Refresh logs"
+                  >
+                    <i className={`fa-solid fa-rotate ${loadingEnquiries ? 'fa-spin' : ''}`}></i> Refresh
+                  </button>
+                </div>
               </div>
 
               {loadingEnquiries ? (
@@ -1316,16 +1466,16 @@ export default function AdminPortal() {
                     <div className={styles.colCurr}>Currency</div>
                     <div className={styles.colTime}>Timestamp</div>
                   </div>
-                  
+
                   <div className={styles.tableBody}>
                     {enquiries.map((enq) => {
-                      const date = enq.clicked_at 
+                      const date = enq.clicked_at
                         ? new Date(enq.clicked_at).toLocaleString('en-US', {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit'
-                          })
+                          month: 'short',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        })
                         : 'Just now';
 
                       return (
@@ -1342,6 +1492,25 @@ export default function AdminPortal() {
                       );
                     })}
                   </div>
+                  {enquiriesHasMore && (
+                    <div style={{ display: 'flex', justifyContent: 'center', padding: '14px' }}>
+                      <button
+                        type="button"
+                        onClick={() => fetchEnquiries(true)}
+                        disabled={loadingMoreEnquiries}
+                        className={styles.presetBtn}
+                        style={{ padding: '10px 20px' }}
+                      >
+                        {loadingMoreEnquiries ? (
+                          <>
+                            <i className="fa-solid fa-spinner fa-spin"></i> Loading more...
+                          </>
+                        ) : (
+                          <>Load More Logs ({Math.max(0, enquiriesTotal - enquiries.length)} remaining)</>
+                        )}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

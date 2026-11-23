@@ -151,39 +151,12 @@ export default function UploadVideoPage() {
         created_at: new Date().toISOString()
       };
 
-      // 3. Insert Property into properties table (single source of truth)
-      const { data: propertyInsert, error: propertyError } = await supabase
+      // 3. Insert Property into properties table (single source of truth; avoids redundant legacy table writes)
+      const { error: propertyError } = await supabase
         .from('properties')
-        .insert([propertyPayload])
-        .select();
+        .insert([propertyPayload]);
 
       if (propertyError) throw new Error("Property insert failed: " + propertyError.message);
-
-      // 4. Sync legacy property_media table quietly in background for full backwards compatibility
-      if (propertyInsert && propertyInsert[0]) {
-        try {
-          const mediaPayload = [
-            {
-              property_id: propertyInsert[0].id,
-              url: finalCoverUrl,
-              is_video: false,
-              display_order: 0
-            },
-            {
-              property_id: propertyInsert[0].id,
-              url: finalVideoUrl,
-              is_video: true,
-              display_order: 1
-            }
-          ];
-
-          await supabase
-            .from('property_media')
-            .insert(mediaPayload);
-        } catch (mediaError) {
-          console.warn("Legacy property_media sync skipped:", mediaError);
-        }
-      }
 
       setSuccess(true);
     } catch (err) {

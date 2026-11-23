@@ -9,7 +9,7 @@
  * @param {number} quality - Compression quality 0.0 - 1.0 (default 0.82)
  * @returns {Promise<File>} Compressed File
  */
-export async function compressImage(file, maxWidth = 1920, maxHeight = 1920, quality = 0.82) {
+export async function compressImage(file, maxWidth = 1600, maxHeight = 1600, quality = 0.78) {
   // If not an image (e.g., video file), return as-is
   if (!file || !file.type.startsWith('image/')) {
     return file;
