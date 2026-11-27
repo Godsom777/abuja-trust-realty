@@ -14,7 +14,7 @@ export const MAX_PAGE_SIZE = 24;
 
 // Lean column projection for listing cards (excludes heavy description, gallery_urls, features)
 export const PROPERTY_CARD_COLUMNS =
-  'id, title, slug, district, state, price_ngn, bedrooms, size_sqm, transaction_type, property_type, status, photo, video_url, verified, created_at';
+  'id, title, slug, district, price_ngn, bedrooms, size_sqm, transaction_type, property_type, status, photo, video_url, created_at';
 
 // Core fallback projection if optional columns are missing in older schemas
 const PROPERTY_CARD_CORE_COLUMNS =
@@ -22,7 +22,7 @@ const PROPERTY_CARD_CORE_COLUMNS =
 
 // Full detail projection for single property pages
 export const PROPERTY_DETAIL_COLUMNS =
-  'id, title, slug, description, district, state, price_ngn, bedrooms, size_sqm, transaction_type, property_type, status, photo, features, structure_type, title_document, gallery_urls, video_url, verified, created_at';
+  'id, title, slug, description, district, price_ngn, bedrooms, size_sqm, transaction_type, property_type, status, photo, features, structure_type, title_document, gallery_urls, video_url, created_at';
 
 function resolveCoverImage(photo, videoUrl) {
   if (photo && !isVideoMedia(photo)) {

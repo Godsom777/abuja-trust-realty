@@ -30,7 +30,7 @@ const COVER_IMAGE_PRESETS = [
 const ADMIN_LISTINGS_PAGE_SIZE = 30;
 const ADMIN_ENQUIRIES_PAGE_SIZE = 50;
 const ADMIN_LISTING_COLUMNS =
-  'id, title, slug, district, state, price_ngn, bedrooms, size_sqm, transaction_type, property_type, status, photo, structure_type, title_document, created_at';
+  'id, title, slug, district, price_ngn, bedrooms, size_sqm, transaction_type, property_type, status, photo, structure_type, title_document, created_at';
 
 // Trigger on-demand ISR cache revalidation after admin mutations
 function triggerRevalidate(slug) {
