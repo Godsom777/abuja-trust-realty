@@ -193,10 +193,11 @@
 }
 
 .footerLogo {
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
-  filter: drop-shadow(0 2px 6px rgba(179, 106, 53, 0.25));
+
+  height: 40px;
+
+  width: auto;
+
 }
 
 .footerBrandName {

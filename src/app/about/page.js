@@ -201,15 +201,12 @@ export default function AboutPage() {
       <footer className={styles.footer}>
         <div className={styles.footerBrand}>
           <Image
-            src="/images/emanon.png"
-            alt="emanon. logo"
-            width={36}
-            height={36}
-            className={styles.footerLogo}
+              src="/images/logo-lockup.svg"
+              alt="Emanon Realty Limited"
+              width={198}
+              height={40}
+              className={styles.footerLogo}
           />
-          <span className={styles.footerBrandName}>
-            emanon<span className={styles.footerBrandDot}>.</span>
-          </span>
         </div>
         <p>© {new Date().getFullYear()} emanon. All rights reserved.</p>
         <p className={styles.footerSubtitle}>Direct, vetted real estate for buyers everywhere.</p>

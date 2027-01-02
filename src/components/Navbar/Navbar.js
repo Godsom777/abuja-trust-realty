@@ -36,17 +36,13 @@ export default function Navbar() {
           {/* Brand Mark — "emanon." with logo */}
           <Link href="/" className={styles.logo} id="nav-logo">
             <Image
-              src="/images/emanon.png"
-              alt="emanon. logo"
-              width={38}
-              height={38}
+              src="/images/logo-lockup.svg"
+              alt="Emanon Realty Limited"
+              width={198}
+              height={40}
               className={styles.logoImg}
               priority
             />
-            <span className={styles.logoText}>
-              <span className={styles.logoEmanon}>emanon</span>
-              <span className={styles.logoAccent}>.</span>
-            </span>
           </Link>
 
           {/* Desktop Links */}
@@ -102,16 +98,12 @@ export default function Navbar() {
             <div className={styles.mobileHeader}>
               <Link href="/" className={styles.logo} onClick={() => setMobileOpen(false)}>
                 <Image
-                  src="/images/emanon.png"
-                  alt="emanon. logo"
-                  width={38}
-                  height={38}
-                  className={styles.logoImg}
+              src="/images/logo-lockup.svg"
+              alt="Emanon Realty Limited"
+              width={198}
+              height={40}
+              className={styles.logoImg}
                 />
-                <span className={styles.logoText}>
-                  <span className={styles.logoEmanon}>emanon</span>
-                  <span className={styles.logoAccent}>.</span>
-                </span>
               </Link>
               <button
                 className={styles.closeBtn}

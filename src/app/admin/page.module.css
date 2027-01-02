@@ -29,10 +29,11 @@
 }
 
 .authLogoImg {
-  width: 70px;
-  height: 70px;
-  object-fit: contain;
-  filter: drop-shadow(0 6px 16px rgba(179, 106, 53, 0.3));
+
+  height: 56px;
+
+  width: auto;
+
 }
 
 .authIcon {
@@ -154,19 +155,19 @@
 }
 
 .sidebarLogoImg {
-  width: 36px;
-  height: 36px;
-  object-fit: contain;
-  filter: drop-shadow(0 2px 8px rgba(179, 106, 53, 0.25));
-  flex-shrink: 0;
+
+  height: 40px;
+
+  width: auto;
+
 }
 
 .mobileLogoImg {
-  width: 30px;
+
   height: 30px;
-  object-fit: contain;
-  filter: drop-shadow(0 2px 6px rgba(179, 106, 53, 0.25));
-  flex-shrink: 0;
+
+  width: auto;
+
 }
 
 .logoText {

@@ -26,16 +26,13 @@ export default function Header() {
         {/* Brand Logo */}
         <Link href="/" className={styles.logo} id="header-logo">
           <Image
-            src="/images/emanon.png"
-            alt="emanon. logo"
-            width={38}
-            height={38}
-            className={styles.logoImage}
+              src="/images/logo-lockup.svg"
+              alt="Emanon Realty Limited"
+              width={198}
+              height={40}
+              className={styles.logoImage}
             priority
           />
-          <span className={styles.logoText}>
-            emanon<span className={styles.logoDot}>.</span>
-          </span>
         </Link>
         
         {/* Desktop Navigation Links */}

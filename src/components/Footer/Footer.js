@@ -56,15 +56,12 @@ export default function Footer() {
             <div className={styles.brandCol}>
               <Link href="/" className={styles.logo}>
                 <Image
-                  src="/images/emanon.png"
-                  alt="emanon. logo"
-                  width={40}
-                  height={40}
-                  className={styles.logoImg}
+              src="/images/logo-lockup-light.svg"
+              alt="Emanon Realty Limited"
+              width={238}
+              height={48}
+              className={styles.logoImg}
                 />
-                <span className={styles.logoName}>
-                  emanon<span className={styles.logoAccent}>.</span>
-                </span>
               </Link>
               <p className={styles.tagline}>
                 A curated, trust-first marketplace for verified property in Abuja, Nigeria.

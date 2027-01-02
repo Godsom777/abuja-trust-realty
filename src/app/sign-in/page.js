@@ -22,16 +22,13 @@ export default function SignInPage() {
         <div className={styles.authBrand}>
           <Link href="/" className={styles.logo}>
             <Image
-              src="/images/emanon.png"
-              alt="emanon. logo"
-              width={48}
-              height={48}
+              src="/images/logo-lockup-light.svg"
+              alt="Emanon Realty Limited"
+              width={257}
+              height={52}
               className={styles.logoImg}
               priority
             />
-            <span className={styles.logoText}>
-              emanon<span className={styles.logoAccent}>.</span>
-            </span>
           </Link>
           <h2 className={styles.brandTitle}>
             Your trusted gateway to

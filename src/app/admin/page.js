@@ -669,10 +669,10 @@ export default function AdminPortal() {
         <div className={styles.authCard}>
           <div className={styles.authLogoWrap}>
             <Image
-              src="/images/emanon.png"
-              alt="emanon. logo"
-              width={70}
-              height={70}
+              src="/images/logo-lockup.svg"
+              alt="Emanon Realty Limited"
+              width={277}
+              height={56}
               className={styles.authLogoImg}
               priority
             />
@@ -709,16 +709,13 @@ export default function AdminPortal() {
         <div className={styles.sidebarTop}>
           <div className={styles.logoGroup}>
             <Image
-              src="/images/emanon.png"
-              alt="emanon. logo"
-              width={36}
-              height={36}
+              src="/images/logo-lockup.svg"
+              alt="Emanon Realty Limited"
+              width={198}
+              height={40}
               className={styles.sidebarLogoImg}
               priority
             />
-            <span className={styles.logoText}>
-              emanon<span className={styles.logoDot}>.</span>
-            </span>
           </div>
           <span className={styles.adminBadge}>ADMIN PORTAL</span>
         </div>
@@ -768,13 +765,12 @@ export default function AdminPortal() {
         <header className={styles.mobileHeader}>
           <div className={styles.mobileHeaderLeft}>
             <Image
-              src="/images/emanon.png"
-              alt="emanon. logo"
-              width={30}
+              src="/images/logo-lockup.svg"
+              alt="Emanon Realty Limited"
+              width={149}
               height={30}
               className={styles.mobileLogoImg}
             />
-            <span className={styles.logoText}>emanon<span className={styles.logoDot}>.</span></span>
             <span className={styles.adminBadge}>ADMIN</span>
           </div>
           <button onClick={handleSignOut} className={styles.mobileSignOutBtn} title="Sign Out">
